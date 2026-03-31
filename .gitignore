@@ -31,4 +31,3 @@ logs
 public/models/
 
 # Use Git LFS instead for large model files if desired
-.gitattributes

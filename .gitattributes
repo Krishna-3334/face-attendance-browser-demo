@@ -1,0 +1,2 @@
+# Mark model files as binary and suitable for LFS
+public/models/* filter=lfs diff=lfs merge=lfs -text
