@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import * as faceapi from 'face-api.js'
 import { 
   Users, 
@@ -14,10 +14,66 @@ import {
   Fingerprint, 
   LayoutDashboard,
   LogOut,
-  Bell
+  Bell,
+  Activity
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { format } from 'date-fns'
+import { format, subDays } from 'date-fns'
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
+
+let audioCtx = null;
+const initAudioContext = () => {
+  if (!audioCtx) {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (AudioContext) {
+      audioCtx = new AudioContext();
+    }
+  }
+  return audioCtx;
+};
+
+const playSound = (type) => {
+  try {
+    const ctx = initAudioContext();
+    if (!ctx) return;
+    
+    if (ctx.state === 'suspended') {
+      ctx.resume();
+    }
+    
+    const osc = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+    
+    osc.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    
+    if (type === 'success') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1760, ctx.currentTime + 0.1);
+      gainNode.gain.setValueAtTime(0.1, ctx.currentTime);
+      gainNode.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.1);
+    } else if (type === 'error') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(150, ctx.currentTime);
+      gainNode.gain.setValueAtTime(0.1, ctx.currentTime);
+      gainNode.gain.linearRampToValueAtTime(0.01, ctx.currentTime + 0.2);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.2);
+    } else if (type === 'scan') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(400, ctx.currentTime);
+      gainNode.gain.setValueAtTime(0.01, ctx.currentTime);
+      gainNode.gain.linearRampToValueAtTime(0.001, ctx.currentTime + 0.05);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.05);
+    }
+  } catch (e) {
+    // Ignore if not supported
+  }
+}
 
 const MODAL_TRANSITION = {
   initial: { opacity: 0, scale: 0.95 },
@@ -89,24 +145,30 @@ export default function App() {
     const now = new Date()
     const today = format(now, 'yyyy-MM-dd')
     
-    // Simple rule: Only log attendance once every 5 minutes for the same person
-    const lastEntry = [...attendance].reverse().find(a => a.name === userName)
+    // Find the most recent entry for this user today (attendance array is newest-first)
+    const lastEntry = attendance.find(a => a.name === userName && a.date === today)
     if (lastEntry) {
       const diff = now - new Date(lastEntry.timestamp)
-      if (diff < 5 * 60 * 1000) return // Skip if logged within 5 mins
+      if (diff < 5 * 60 * 1000) return false // Skip if logged within 5 mins
     }
+
+    const user = users.find(u => u.name === userName)
+    const clearance = user?.clearance || 'Level 1'
 
     const newRecord = {
       id: Date.now(),
       name: userName,
       timestamp: now.toISOString(),
       status: 'Present',
-      date: today
+      date: today,
+      clearance
     }
     
+    playSound('success')
     setAttendance(prev => [newRecord, ...prev])
     addNotification('Check-in', `${userName} recognized! Attendance marked.`, 'success')
-  }, [attendance])
+    return true
+  }, [attendance, users])
 
   const deleteUser = (userName) => {
     if (window.confirm(`Delete user ${userName}?`)) {
@@ -270,6 +332,18 @@ function DashboardView({ users, attendance }) {
   const today = format(new Date(), 'yyyy-MM-dd')
   const uniqueAttendeesToday = new Set(attendance.filter(a => a.date === today).map(a => a.name)).size
   
+  const chartData = useMemo(() => {
+    return Array.from({length: 7}).map((_, i) => {
+      const d = subDays(new Date(), 6 - i)
+      const dateStr = format(d, 'yyyy-MM-dd')
+      const count = new Set(attendance.filter(a => a.date === dateStr).map(a => a.name)).size
+      return {
+        name: format(d, 'MMM dd'),
+        Checkins: count
+      }
+    })
+  }, [attendance])
+
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col gap-6">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -278,20 +352,46 @@ function DashboardView({ users, attendance }) {
         <StatCard title="System Uptime" value="99.9%" icon={<Fingerprint className="text-purple-500" />} subtitle="Precision Recognition" />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="card md:col-span-2 flex flex-col">
+          <div className="flex justify-between items-center mb-6">
+            <h3 className="font-bold text-lg">Access Velocity (7 Days)</h3>
+            <Activity size={18} className="text-blue-500" />
+          </div>
+          <div className="h-[200px] w-full mt-auto">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData}>
+                <defs>
+                  <linearGradient id="colorCheckins" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3}/>
+                    <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
+                  </linearGradient>
+                </defs>
+                <XAxis dataKey="name" stroke="rgba(255,255,255,0.2)" fontSize={12} tickMargin={10} />
+                <YAxis stroke="rgba(255,255,255,0.2)" fontSize={12} allowDecimals={false} />
+                <Tooltip 
+                  contentStyle={{ backgroundColor: 'rgba(0,0,0,0.8)', border: '1px solid rgba(59,130,246,0.3)', borderRadius: '12px' }}
+                  itemStyle={{ color: '#60a5fa' }}
+                />
+                <Area type="monotone" dataKey="Checkins" stroke="#3b82f6" strokeWidth={2} fillOpacity={1} fill="url(#colorCheckins)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
         <div className="card">
           <div className="flex justify-between items-center mb-6">
             <h3 className="font-bold text-lg">System Health</h3>
             <ShieldCheck size={18} className="text-blue-500" />
           </div>
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-6">
             <div className="space-y-2">
               <div className="flex justify-between text-sm">
                 <span className="text-white/60">Neural Engine Load</span>
                 <span className="text-blue-400 font-mono">12%</span>
               </div>
-              <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
-                <div className="h-full bg-blue-500/50 w-[12%]" />
+              <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden neon-box">
+                <div className="h-full bg-blue-500 w-[12%] shadow-[0_0_10px_#3b82f6]" />
               </div>
             </div>
             <div className="space-y-2">
@@ -299,21 +399,16 @@ function DashboardView({ users, attendance }) {
                 <span className="text-white/60">Search Latency</span>
                 <span className="text-green-400 font-mono">18ms</span>
               </div>
-              <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden">
-                <div className="h-full bg-green-500/50 w-[5%]" />
+              <div className="h-1.5 w-full bg-white/5 rounded-full overflow-hidden neon-box">
+                <div className="h-full bg-green-500 w-[5%] shadow-[0_0_10px_#22c55e]" />
               </div>
             </div>
-          </div>
-        </div>
-        
-        <div className="card">
-            <h3 className="font-bold text-lg mb-4">Quick Insights</h3>
-            <div className="p-4 rounded-2xl bg-white/5 border border-white/10">
-              <p className="text-sm text-white/80 leading-relaxed">
-                Biometric security protocol is currently enforced across all access points. 
-                Average recognition confidence is <span className="text-blue-400 font-bold">94.8%</span>.
+             <div className="mt-4 p-4 rounded-2xl bg-white/5 border border-white/10">
+              <p className="text-sm text-white/80 leading-relaxed text-center">
+                Protocol: <span className="text-green-400 font-bold neon-text-green">ENFORCED</span>
               </p>
             </div>
+          </div>
         </div>
       </div>
     </motion.div>
@@ -336,10 +431,24 @@ function StatCard({ title, value, icon, subtitle }) {
 
 function AttendanceView({ users, onRecognized, isModelsLoaded }) {
   const videoRef = useRef()
-  const canvasRef = useRef()
   const [recognizing, setRecognizing] = useState(false)
   const [lastRecognized, setLastRecognized] = useState(null)
   
+  const usersRef = useRef(users)
+  const onRecognizedRef = useRef(onRecognized)
+  const faceMatcherRef = useRef(null)
+  const usersVersionRef = useRef(0)
+  const isRecognizingRef = useRef(false)
+  const lastScanSoundRef = useRef(0)
+
+  useEffect(() => {
+    if (usersRef.current !== users) {
+      usersVersionRef.current += 1
+      usersRef.current = users
+    }
+    onRecognizedRef.current = onRecognized
+  }, [users, onRecognized])
+
   const startVideo = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true })
@@ -362,7 +471,8 @@ function AttendanceView({ users, onRecognized, isModelsLoaded }) {
 
   const handleVideoOnPlay = async () => {
     if (!isModelsLoaded || recognizerRef.current) return
-    recognizerRef.current = setInterval(recognizeFaces, 1000)
+    // Extremely fast interval, semaphore prevents overlap
+    recognizerRef.current = setInterval(recognizeFaces, 100)
   }
 
   const recognizerRef = useRef()
@@ -374,51 +484,71 @@ function AttendanceView({ users, onRecognized, isModelsLoaded }) {
   }, [])
 
   const recognizeFaces = async () => {
+    if (isRecognizingRef.current) return
     if (!videoRef.current || videoRef.current.paused || videoRef.current.ended) return
     
-    // Create labeled descriptors from users
-    const labeledDescriptors = users.map(user => {
-      // descriptors are stored as arrays, convert back to Float32Array
-      return new faceapi.LabeledFaceDescriptors(
-        user.name,
-        [new Float32Array(user.descriptor)]
-      )
-    })
+    isRecognizingRef.current = true
+    try {
+      // Use inputSize 224 to perfectly match the registration resolution
+      const detections = await faceapi.detectAllFaces(
+        videoRef.current, 
+        new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 })
+      ).withFaceLandmarks().withFaceDescriptors()
 
-    if (labeledDescriptors.length === 0) return
-
-    const faceMatcher = new faceapi.FaceMatcher(labeledDescriptors, 0.6)
-
-    const detections = await faceapi.detectAllFaces(
-      videoRef.current, 
-      new faceapi.TinyFaceDetectorOptions()
-    ).withFaceLandmarks().withFaceDescriptors()
-
-    if (detections.length > 0) {
-      const displaySize = { 
-        width: videoRef.current.videoWidth, 
-        height: videoRef.current.videoHeight 
-      }
-      
-      const resizedDetections = faceapi.resizeResults(detections, displaySize)
-      
-      const results = resizedDetections.map(d => 
-        faceMatcher.findBestMatch(d.descriptor)
-      )
-
-      results.forEach(result => {
-        if (result.label !== 'unknown') {
-          onRecognized(result.label)
-          setLastRecognized(result.label)
-          setTimeout(() => setLastRecognized(null), 3000)
+      if (detections.length > 0) {
+        const displaySize = { 
+          width: videoRef.current.videoWidth, 
+          height: videoRef.current.videoHeight 
         }
-      })
+        
+        const resizedDetections = faceapi.resizeResults(detections, displaySize)
+
+        const now = Date.now()
+        if (now - lastScanSoundRef.current > 1000) {
+          playSound('scan')
+          lastScanSoundRef.current = now
+        }
+        
+        if (usersRef.current.length > 0) {
+          // Cache the FaceMatcher so we don't rebuild it
+          if (!faceMatcherRef.current || faceMatcherRef.current.version !== usersVersionRef.current) {
+            const labeledDescriptors = usersRef.current.map(user => {
+              return new faceapi.LabeledFaceDescriptors(
+                user.name,
+                [new Float32Array(user.descriptor)]
+              )
+            })
+            faceMatcherRef.current = {
+              matcher: new faceapi.FaceMatcher(labeledDescriptors, 0.65),
+              version: usersVersionRef.current
+            }
+          }
+          
+          const faceMatcher = faceMatcherRef.current.matcher
+          
+          const results = resizedDetections.map(d => 
+            faceMatcher.findBestMatch(d.descriptor)
+          )
+
+          results.forEach(result => {
+            if (result.label !== 'unknown') {
+              const didLog = onRecognizedRef.current(result.label)
+              if (didLog) {
+                setLastRecognized(result.label)
+                setTimeout(() => setLastRecognized(null), 3500) // Show for 3.5s
+              }
+            }
+          })
+        }
+      }
+    } finally {
+      isRecognizingRef.current = false
     }
   }
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col items-center">
-      <div className="relative rounded-[32px] overflow-hidden border-8 border-white/5 shadow-2xl bg-black aspect-video w-full max-w-[800px]">
+      <div className="relative rounded-[32px] overflow-hidden border-8 border-white/5 shadow-2xl bg-black aspect-video w-full max-w-[800px] neon-box">
         <video 
           ref={videoRef} 
           autoPlay 
@@ -454,16 +584,44 @@ function AttendanceView({ users, onRecognized, isModelsLoaded }) {
           <AnimatePresence>
             {lastRecognized && (
               <motion.div 
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="absolute inset-0 flex items-center justify-center bg-blue-500/20"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-50 flex items-center justify-center bg-green-500/95 backdrop-blur-lg"
               >
-                <div className="bg-blue-600 px-8 py-4 rounded-3xl shadow-2xl flex flex-col items-center gap-2">
-                  <CheckCircle2 size={48} className="text-white" />
-                  <p className="text-xl font-bold text-white uppercase tracking-widest">{lastRecognized}</p>
-                  <p className="text-white/70 text-xs font-bold uppercase tracking-widest">Authorized Access</p>
-                </div>
+                <motion.div 
+                  initial={{ scale: 0.5, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: "spring", bounce: 0.5 }}
+                  className="flex flex-col items-center gap-6 text-white"
+                >
+                  <motion.div 
+                    initial={{ scale: 0, rotate: -180 }}
+                    animate={{ scale: 1, rotate: 0 }}
+                    transition={{ delay: 0.2, type: "spring", bounce: 0.6, duration: 0.8 }}
+                    className="w-40 h-40 bg-white rounded-full flex items-center justify-center shadow-[0_0_50px_rgba(255,255,255,0.4)]"
+                  >
+                    <CheckCircle2 size={100} className="text-green-500" />
+                  </motion.div>
+                  <div className="text-center">
+                    <motion.h2 
+                      initial={{ y: 20, opacity: 0 }}
+                      animate={{ y: 0, opacity: 1 }}
+                      transition={{ delay: 0.4 }}
+                      className="text-5xl font-black tracking-tight mb-2 drop-shadow-md"
+                    >
+                      Checked In!
+                    </motion.h2>
+                    <motion.p 
+                      initial={{ y: 20, opacity: 0 }}
+                      animate={{ y: 0, opacity: 1 }}
+                      transition={{ delay: 0.5 }}
+                      className="text-2xl font-medium opacity-90 drop-shadow-sm"
+                    >
+                      {lastRecognized}
+                    </motion.p>
+                  </div>
+                </motion.div>
               </motion.div>
             )}
           </AnimatePresence>
@@ -492,6 +650,7 @@ function AttendanceView({ users, onRecognized, isModelsLoaded }) {
 
 function RegisterView({ users, setUsers, addNotification }) {
   const [userName, setUserName] = useState('')
+  const [clearance, setClearance] = useState('Level 1')
   const [isCapturing, setIsCapturing] = useState(false)
   const videoRef = useRef()
   const [captureProgress, setCaptureProgress] = useState(0)
@@ -499,6 +658,7 @@ function RegisterView({ users, setUsers, addNotification }) {
   const startRegistration = async () => {
     if (!userName.trim()) {
       addNotification('Error', 'Please enter a name first.', 'error')
+      playSound('error')
       return
     }
     setIsCapturing(true)
@@ -517,9 +677,10 @@ function RegisterView({ users, setUsers, addNotification }) {
     if (!videoRef.current) return
     
     setCaptureProgress(30)
+    playSound('scan')
     const detection = await faceapi.detectSingleFace(
-      videoRef.current, 
-      new faceapi.TinyFaceDetectorOptions()
+      videoRef.current,
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 224 })
     ).withFaceLandmarks().withFaceDescriptor()
 
     if (detection) {
@@ -529,12 +690,14 @@ function RegisterView({ users, setUsers, addNotification }) {
       // Check if user exists
       if (users.find(u => u.name === userName)) {
         addNotification('System', 'User with this name already exists.', 'error')
+        playSound('error')
         setIsCapturing(false)
         return
       }
 
-      setUsers(prev => [...prev, { name: userName, descriptor }])
+      setUsers(prev => [...prev, { name: userName, clearance, descriptor }])
       setCaptureProgress(100)
+      playSound('success')
       setTimeout(() => {
         addNotification('Success', `${userName} registered successfully!`, 'success')
         setIsCapturing(false)
@@ -542,6 +705,7 @@ function RegisterView({ users, setUsers, addNotification }) {
         setCaptureProgress(0)
       }, 500)
     } else {
+      playSound('error')
       addNotification('Error', 'No face detected. Please try again.', 'error')
       setCaptureProgress(0)
     }
@@ -556,16 +720,30 @@ function RegisterView({ users, setUsers, addNotification }) {
          </div>
          
          <div className="space-y-4">
-           <div>
-             <label className="text-xs font-bold uppercase text-white/40 mb-2 block tracking-widest">Entry Name / ID</label>
-             <input 
-               type="text" 
-               className="w-full bg-white/5 border border-white/10 rounded-2xl px-5 py-4 text-white focus:outline-none focus:border-blue-500 transition-colors"
-               placeholder="e.g. John Doe"
-               value={userName}
-               onChange={(e) => setUserName(e.target.value)}
-             />
-           </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="text-xs font-bold uppercase text-white/40 mb-2 block tracking-widest">Entry Name / ID</label>
+                <input 
+                  type="text" 
+                  className="w-full bg-white/5 border border-white/10 rounded-2xl px-5 py-4 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                  placeholder="e.g. John Doe"
+                  value={userName}
+                  onChange={(e) => setUserName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold uppercase text-white/40 mb-2 block tracking-widest">Clearance Level</label>
+                <select
+                  className="w-full bg-white/5 border border-white/10 rounded-2xl px-5 py-4 text-white focus:outline-none focus:border-blue-500 transition-colors appearance-none"
+                  value={clearance}
+                  onChange={(e) => setClearance(e.target.value)}
+                >
+                  <option value="Level 1" className="bg-gray-900">Level 1 - Staff</option>
+                  <option value="Level 3" className="bg-gray-900">Level 3 - Manager</option>
+                  <option value="Level 5" className="bg-gray-900">Level 5 - Admin</option>
+                </select>
+              </div>
+            </div>
            
            {!isCapturing ? (
              <button 
@@ -629,7 +807,10 @@ function RegisterView({ users, setUsers, addNotification }) {
                    </div>
                    <div>
                      <p className="font-bold">{user.name}</p>
-                     <p className="text-[10px] text-white/40 font-mono">HASH: {user.descriptor.slice(0, 8).join('')}...</p>
+                     <div className="flex gap-2">
+                       <p className="text-[10px] text-white/40 font-mono">HASH: {user.descriptor.slice(0, 8).join('')}...</p>
+                       <p className={`text-[10px] font-bold ${user.clearance === 'Level 5' ? 'text-red-400' : 'text-blue-400'}`}>{user.clearance || 'Level 1'}</p>
+                     </div>
                    </div>
                  </div>
                  <button 
