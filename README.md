@@ -1,28 +1,30 @@
-# Attendance Face Recognition
+# Face Attendance: Browser Demo (v1)
 
-This is a Vite + React demo for face-recognition-based attendance using face-api models stored under `public/models`.
+**The first version of my face-recognition attendance system: detection and matching run entirely in the browser with `face-api.js`.**
 
-Quick start
+> This version is superseded. The current system, with server-side ArcFace recognition, passive liveness (anti-spoofing) and a measured matching threshold, is **[attendance-face-recognition (BioAccess)](https://github.com/Krishna-3334/attendance-face-recognition)**.
 
-1. Install dependencies
+## What it does
 
-   ```bash
-   npm install
-   ```
+- Enrol faces from the webcam and mark attendance by face match
+- Face detection and descriptors computed client-side with `face-api.js` (models in `public/models`, stored via Git LFS)
+- React + Vite UI with attendance charts
 
-2. Run dev server
+## Run it locally
 
-   ```bash
-   npm run dev
-   ```
+```bash
+npm install
+npm run dev
+```
 
-Build
+Build for production:
 
 ```bash
 npm run build
 ```
 
-Notes
+If you run into dependency conflicts, try `npm install --legacy-peer-deps`, or delete `node_modules` and `package-lock.json` and reinstall.
 
-- If you run into dependency conflicts, try `npm install --legacy-peer-deps` or delete `node_modules` and `package-lock.json` and reinstall.
-- If you're deploying to GitHub Pages or other static host, build to `dist/` and serve that.
+## Stack
+
+React 18 · Vite · face-api.js · Framer Motion · Recharts
